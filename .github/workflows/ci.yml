@@ -1,0 +1,57 @@
+# Every push to main and every pull request: the full check on Linux and macOS (each runs the tests that only
+# its system can: the real /proc, cgroups and flock on Linux, the sandbox on macOS), then the proofs: the TLA+
+# model of the CPU slot leases, and red on base (a source change brings a test that fails on the commit before
+# it). A skipped proof fails here (CI is set).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+
+  proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: npm ci
+      - run: sh formal/check.sh
+      - name: red on base
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          NO_TEST: ${{ contains(github.event.pull_request.labels.*.name, 'no-test') && '1' || '' }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "red on base: no earlier commit to compare with"; exit 0
+          fi
+          sh scripts/red-on-base.sh "$BASE" HEAD
