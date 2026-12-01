@@ -113,6 +113,7 @@ export class TaskMode implements Mode {
       this.sharedLinks[name] = to;
     }
     if (keeper && originals.length > 0) {
+      keeper.restore(); // a resumed run: a killed earlier life of this run may still hold them in this keeper
       keeper.hide(originals);
       this.hiddenPaths = originals.map((path) => keeper.privatePath(path));
       this.guard = restoreOnExit(keeper, process, this.options.signal);

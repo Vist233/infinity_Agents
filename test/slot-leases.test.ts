@@ -1,5 +1,6 @@
 // Slots are the machine's: a second live run takes only what the first leaves of the cores.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -32,5 +33,36 @@ describe("claimSlots", () => {
     expect(claimSlots(8, "/runs/a", { dir, cores: 16 }).slots).toBe(8);
     claimSlots(16, "/runs/big", { dir, cores: 16, pid: process.ppid });
     expect(claimSlots(8, "/runs/b", { dir, cores: 16 }).slots).toBe(1);
+  });
+});
+
+// formal/SlotLeases.tla: reading the leases and writing one's own is one step under a lock, or two runs starting
+// together both see the cores free and both take them all.
+describe("the claim lock", () => {
+  it("waits while another process claims, then counts that process's lease", () => {
+    mkdirSync(join(dir, ".lock"));
+    // the other process writes its lease and releases the lock 300 ms later
+    const other = spawn("sh", [
+      "-c",
+      `sleep 0.3; printf '{"pid":${process.pid},"runDir":"/runs/other","slots":3}' > ${join(dir, "other.json")}; rmdir ${join(dir, ".lock")}`,
+    ]);
+    const start = Date.now();
+    const claim = claimSlots(4, "/runs/me", { dir, cores: 4, pid: process.pid + 1_000_000 });
+    const waited = Date.now() - start;
+    expect(waited).toBeGreaterThanOrEqual(250);
+    expect(claim.slots).toBe(1);
+    expect(existsSync(join(dir, ".lock"))).toBe(false);
+    other.kill();
+  });
+
+  it("takes over a lock left by a process that died while claiming", () => {
+    mkdirSync(join(dir, ".lock"));
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(dir, ".lock"), old, old);
+    const start = Date.now();
+    const claim = claimSlots(4, "/runs/me", { dir, cores: 4 });
+    expect(Date.now() - start).toBeLessThan(500);
+    expect(claim.slots).toBe(4);
+    claim.release();
   });
 });

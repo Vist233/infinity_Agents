@@ -1,3 +1,4 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -257,5 +258,52 @@ describe("code planner and mode set-up", () => {
     mode.finish([1, 2]); // the agents' directories do not exist: no error
     mode.finish([1, 2]);
     expect(mode.warnings()).toEqual(["There is no evaluator: the ranking uses the agents' own claims (self-reported)."]);
+  });
+});
+
+describe("hidden data after a kill", () => {
+  // A SIGKILL leaves the hidden file in this run's own keeper; the resumed run must take it back from there before it
+  // hides again (the first resume failed with "Cannot hide ...: it does not exist").
+  it("a resumed run recovers its own keeper before hiding the data again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "infinity-hidden-resume-"));
+    try {
+      const { TaskMode } = await import("../src/task-mode.ts");
+      const { HiddenKeeper } = await import("../src/hidden-keeper.ts");
+      const { realClock } = await import("../src/clock.ts");
+      const { runLayout } = await import("../src/run-layout.ts");
+      const { shellKit } = await import("../src/shell-kit.ts");
+      const { Pool } = await import("../src/pool.ts");
+      const truth = join(dir, "truth.txt");
+      writeFileSync(truth, "42\n");
+      const task = defineTask({
+        name: "t",
+        prompt: "p",
+        agents: 1,
+        hidden: [truth],
+        review: false,
+        model: { baseUrl: "http://x", apiKey: "k", model: "m", contextWindow: 1000 },
+        stop: "until-stopped",
+      });
+      const layout = runLayout(join(dir, "run"));
+      const reviewClient = createScriptedCodeModel({ hints: [], value: () => 0 });
+      const make = () =>
+        new TaskMode({
+          task,
+          layout,
+          clock: realClock,
+          keeper: new HiddenKeeper({ dir: layout.keeperDir }),
+          kit: shellKit({ task, layout, clock: realClock, reviewClient }),
+          evalPool: new Pool(1),
+        });
+      const killed = make();
+      await killed.prepare(); // hidden; the process then dies without restoring
+      expect(existsSync(truth)).toBe(false);
+      const resumed = make();
+      await resumed.prepare();
+      resumed.finish([1]);
+      expect(readFileSync(truth, "utf8")).toBe("42\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
