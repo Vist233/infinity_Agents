@@ -153,6 +153,33 @@ describe("runTask: ends and rescues", () => {
     expect(existsSync(runLayout(outcome.runDir).sessionFile(1))).toBe(true);
   });
 
+  it("ends with quota and a report when the account is empty at the first request (the planner), and a resume then works", async () => {
+    const { ProviderError } = await import("sakura-agent");
+    let empty = true;
+    const model = createScriptedModel({ hints: HINTS, isGood: () => true });
+    const client = {
+      ...model,
+      stream: (...args: Parameters<typeof model.stream>) => {
+        if (!empty) return model.stream(...args);
+        // biome-ignore lint/correctness/useYield: it fails before the first event
+        return (async function* () {
+          throw new ProviderError("quota", "insufficient balance", 402);
+        })();
+      },
+    } as typeof model;
+    const runDir = join(root, "run");
+    const run = { createClient: () => client, mode: mathModeWith({ verifier: fakeVerifier }), ...fast };
+    const outcome = await runTask(task({ agents: 2 }), { ...run, runDir });
+    expect(outcome.reason).toBe("quota");
+    const events = new JsonlFile<RunEvent>(runLayout(runDir).events).readAll();
+    expect(events.filter((event) => event.type === "run_end")).toHaveLength(1);
+    const ledger = new JsonlFile<LedgerEntry>(runLayout(runDir).ledger).readAll();
+    expect(ledger.filter((entry) => entry.type === "lifecycle" && entry.event === "started")).toHaveLength(0);
+    empty = false;
+    const again = await runTask(task({ agents: 2 }), { ...run, runDir, resume: true });
+    expect(again.reason).toBe("target");
+  });
+
   it("stops softly at the token budget, and a resume with a bigger budget carries on and proves", async () => {
     const model = createScriptedModel({ hints: HINTS, isGood: (_hint, attempt) => attempt >= 4, tokens: { input: 100, output: 20 } });
     const runDir = join(root, "run");

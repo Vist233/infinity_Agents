@@ -66,3 +66,19 @@ describe("the claim lock", () => {
     claim.release();
   });
 });
+
+describe("a number of slots that the user asked for", () => {
+  const small = { cores: 8, threadsPerJob: 2, memPerJobGb: 4, freeMemGb: 0, allocatableMemGb: 8 };
+  it("is given as it is when no other run holds anything, whatever memory the system calls free (macOS calls very little free)", () => {
+    const claim = claimSlots(8, "/runs/asked", { dir, ...small, asked: true });
+    expect(claim.slots).toBe(8);
+    expect(claim.note).toBeUndefined();
+  });
+  it("still leaves the cores of other live runs alone", () => {
+    claimSlots(3, "/runs/first", { dir, cores: 8, threadsPerJob: 2, pid: process.ppid });
+    expect(claimSlots(8, "/runs/asked", { dir, ...small, allocatableMemGb: 100, asked: true }).slots).toBe(1);
+  });
+  it("a recommended number is still held to what the machine has", () => {
+    expect(claimSlots(8, "/runs/auto", { dir, ...small }).slots).toBe(1);
+  });
+});

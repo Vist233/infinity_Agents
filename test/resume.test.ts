@@ -1,6 +1,6 @@
 import { mathModeWith } from "./support/math-mode-with.ts";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -34,9 +34,27 @@ describe("resume after a kill", () => {
     const layout = runLayout(runDir);
     const child = spawn(process.execPath, [join(import.meta.dirname, "support", "child-run.ts"), runDir, root], { stdio: "ignore" });
     const submitsSoFar = () => new JsonlFile<LedgerEntry>(layout.ledger).readAll().filter((entry) => entry.type === "result").length;
-    await waitFor(() => submitsSoFar() >= 6, 30_000);
-    child.kill("SIGKILL");
-    await new Promise((resolve) => child.once("exit", resolve));
+    // Any live agent can win after resume. Six submissions by the first agent
+    // do not imply that a late starter has even written its first proof.
+    try {
+      await waitFor(() => {
+        if (submitsSoFar() < 6) return false;
+        const live = Object.keys(loadState(layout.state)?.ladder.live ?? {});
+        return (
+          live.length === 4 &&
+          live.every((id) => {
+            const file = layout.sessionFile(Number(id));
+            return existsSync(file) && readFileSync(file, "utf8").includes("BAD");
+          })
+        );
+      }, 30_000);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise((resolve) => child.once("exit", resolve));
+        child.kill("SIGKILL");
+        await exited;
+      }
+    }
 
     const killedState = loadState(layout.state);
     expect(killedState?.finished).toBeNull();
@@ -62,6 +80,8 @@ describe("resume after a kill", () => {
     const winner = provedAgents(runDir)[0] ?? 0;
     expect(liveBefore).toContain(winner);
     // the session of the winner holds both lives of the agent: the work before the kill and after it
-    expect(readFileSync(layout.sessionFile(winner), "utf8")).toContain("BAD");
+    const history = readFileSync(layout.sessionFile(winner), "utf8");
+    expect(history).toContain("BAD");
+    expect(history).toContain("GOOD");
   }, 60_000);
 });

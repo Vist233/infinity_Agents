@@ -1,14 +1,23 @@
 import { existsSync, statSync } from "node:fs";
-import { type Agent, type Environment, type Event, type LlmClient, type Plugin, type Tool, corePlugins, createAgent } from "sakura-agent";
+import {
+  type Agent,
+  type Environment,
+  type Event,
+  type LlmClient,
+  type Plugin,
+  type Tool,
+  corePlugins,
+  createAgent,
+  createLocalEnvironment,
+} from "sakura-agent";
 import type { Clock } from "./clock.ts";
 import { commitPlugin } from "./commit-plugin.ts";
 import type { Gate } from "./gate.ts";
 import { type AgentEnd, type CancelReason, afterRun } from "./worker-policy.ts";
 import type { AgentSetup, Submission } from "./mode.ts";
 import type { ReviewTarget } from "./review-run.ts";
-import { handoffTool } from "./handoff.ts";
 import type { RunLayout } from "./run-layout.ts";
-import { commitAll, createWorkDir, headCommit } from "./work-repo.ts";
+import { createWorkDir, saveWork } from "./work-repo.ts";
 
 /** Creates an independent tool environment for a worker or its forked reviewer. */
 export type WorkerEnvironmentFactory = (paths: { workDir: string; sharedDir: string }) => Environment;
@@ -103,7 +112,7 @@ export function startWorker(deps: WorkerDeps): AgentWorker {
       hooks.onActivity();
       if (event.type === "tool_start") inTool = true;
       if (event.type === "tool_end") inTool = false;
-      if (event.type === "plugin" && event.name === "review") noteReview(event.data);
+      if (event.type === "plugin" && (event.name === "review" || event.name === "infinity-sandbox-guard")) noteReview(event.data);
       if (event.type === "message_end" && event.message.role === "assistant") {
         pausesWithoutReply = 0;
         replies += 1;
@@ -120,7 +129,7 @@ export function startWorker(deps: WorkerDeps): AgentWorker {
       workReady = true;
       const commitNow = async (): Promise<string | null> => {
         await commits.flush();
-        return (await commitAll(workDir, "submit")) ?? (await headCommit(workDir)) ?? null;
+        return (await saveWork(workDir, "submit")).head ?? null;
       };
       const submit = async (submission: Submission) => {
         const commit = await commitNow();
@@ -132,8 +141,12 @@ export function startWorker(deps: WorkerDeps): AgentWorker {
         createAgent({
           model: client,
           cwd: workDir,
-          ...(deps.createEnvironment ? { environment: deps.createEnvironment({ workDir, sharedDir: layout.sharedDir }) } : { confine: deps.setup.confine }),
-          tools: [...deps.setup.builtinTools, ...tools, handoffTool(layout.root, number, workDir)],
+          ...(deps.createEnvironment
+            ? { environment: deps.createEnvironment({ workDir, sharedDir: layout.sharedDir }) }
+            : deps.setup.sandbox
+              ? { environment: createLocalEnvironment(workDir, { sandbox: { allowNetwork: false } }) }
+              : { confine: deps.setup.confine }),
+          tools: [...deps.setup.builtinTools, ...tools],
           ...(deps.setup.bashSoftTimeoutMs === undefined ? {} : { bashSoftTimeoutMs: deps.setup.bashSoftTimeoutMs }),
           plugins,
           rules: deps.setup.rules,
@@ -158,6 +171,9 @@ export function startWorker(deps: WorkerDeps): AgentWorker {
       return { reason: "failed", detail: String(error) };
     } finally {
       await agent?.close().catch(() => {});
+      // Release session closures immediately so V8 GC reclaims finished/replaced agents under high concurrency
+      agent = undefined;
+      configure = undefined;
       if (workReady) await commits.checkpoint();
     }
   };
@@ -207,9 +223,15 @@ export function startWorker(deps: WorkerDeps): AgentWorker {
       return {
         workDir,
         replies: () => replies,
-        fork: (path) => live.fork(path),
+        fork: (path) => {
+          if (!agent) return Promise.reject(new Error("agent ended before review fork"));
+          return live.fork(path);
+        },
         // the reviewer has the same plugins as the agent, except the commit plugin (it must not write to the work directory) and the safety review (its guard is stricter)
-        openReviewer: (sessionFile, guard, wrapClient) => build(sessionFile, [...corePlugins(), guard], wrapClient(deps.client)),
+        openReviewer: (sessionFile, guard, wrapClient) => {
+          if (!agent || !configure) return Promise.reject(new Error("agent ended before review opened"));
+          return build(sessionFile, [...corePlugins(), guard], wrapClient(deps.client));
+        },
         advise: (text) => advice.deliver(text),
       };
     },

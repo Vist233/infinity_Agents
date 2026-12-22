@@ -80,7 +80,7 @@ const KEYS = [
   "workDirGb",
 ];
 const CODE_ONLY = ["workDirGb", "data", "hidden", "evaluate", "metric", "review", "branchReview", "evalSlots", "submitIntervalMinutes", "evalTimeoutMinutes"];
-const MATH_ONLY = ["statement", "leanPool", "sandbox"];
+const MATH_ONLY = ["statement", "leanPool"];
 
 const isText = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -133,6 +133,7 @@ export function formProblems(raw: unknown): string[] {
     if (raw[key] !== undefined && !(typeof raw[key] === "number" && (raw[key] as number) > 0)) problems.push(`${key} must be a number above 0`);
   if (raw.submitIntervalMinutes !== undefined && !(typeof raw.submitIntervalMinutes === "number" && raw.submitIntervalMinutes >= 0))
     problems.push("submitIntervalMinutes must not be negative");
+  if (raw.sandbox !== undefined && typeof raw.sandbox !== "boolean") problems.push("sandbox must be true or false");
   return problems;
 }
 
@@ -161,7 +162,7 @@ export function formPackage(form: TaskForm, baseDir: string): TaskPackage {
     summary,
     ...(form.profile ? { profile: form.profile } : {}),
     defaults,
-    build({ agents, profile, model, tokens, branchReview, commandMinutes, runsDir }) {
+    build({ agents, profile, model, tokens, branchReview, commandMinutes, runsDir, sandboxAvailable, sandbox: sandboxOverride }) {
       const common = {
         name: form.name,
         agents,
@@ -194,16 +195,18 @@ export function formPackage(form: TaskForm, baseDir: string): TaskPackage {
               })
             : undefined;
       const prompt = withMachineLimits(form.prompt as string, profile);
+      const sandbox = sandboxOverride ?? form.sandbox ?? sandboxAvailable === true;
+      const review = form.review !== undefined ? form.review : sandbox ? false : {};
       return defineTask({
         ...common,
-        tools: { kind: "shell" },
+        tools: { kind: "shell", ...(sandbox ? { sandbox: true } : {}) },
         prompt,
         ...(form.data ? { files: Object.fromEntries(Object.entries(form.data).map(([name, value]) => [name, path(value)])) } : {}),
         ...(form.hidden ? { hidden: form.hidden.map(path) } : {}),
         ...(program ? { protect: [program] } : {}),
         ...(evaluate ? { evaluate } : {}),
         ...(form.metric ? { metric: form.metric } : {}),
-        review: form.review ?? {},
+        review,
         ...(branchReview ? { branchReview: { ...branchReview, ...form.branchReview } } : {}),
         profile,
         stop: typeof form.stop === "object" ? form.stop : "until-stopped",

@@ -17,7 +17,7 @@ Command: `infinity recommend --write machine.json`. Tool: `infinity_recommend`. 
 
 ### 2. Write the form
 
-Start from a template: `infinity new code my-task` (or `math`). It writes `my-task/task.ts` and, for code, an example `evaluate.py`.
+Start from a template: `infinity new code my-task` (or `math`). It writes `my-task/task.mts` and, for code, an example `evaluate.py`.
 
 The fields (a field that does not belong to the preset is refused with a message):
 
@@ -32,11 +32,15 @@ The fields (a field that does not belong to the preset is refused with a message
 | `evaluate` | code | `{ program, run?, args?, timeoutMinutes? }` (a program, started outside the agents' shell) or, in TypeScript only, a function. |
 | `metric` | code | `{ name, direction: "max" \| "min" }`; required with `evaluate`. |
 | `stop` | code | `"until-stopped"` (default) or `{ targetScore }`. A math task always ends at the first accepted proof (leave `stop` out). |
-| `review` | code | The safety review of agents' shell commands: on by default, `false` switches it off (the report says so). |
+| `review` | code | Command safety review. Defaults to off with the local sandbox and on without it. Set `{}` to enable or `false` to disable. |
 | `tokens`, `wallMinutes` | both | Token budget; the run ends in order after this many minutes. |
 | `profile` | both | What one heavy command needs (`{ cpu: { threadsPerJob, memPerJobGb, heavyShare } }`); the recommendation reads it. |
 | `evalSlots`, `submitIntervalMinutes`, `evalTimeoutMinutes` | code | Scoring at once (default 2); least minutes between two submits of one agent; longest scoring. |
-| `leanPool`, `sandbox` | math | Lean processes at once; confine Lean with the macOS sandbox. |
+| `leanPool` | math | Maximum concurrent Lean processes. |
+| `sandbox` | both | Code detects local support at launch. An explicit true requires isolation. Math opts into macOS Lean confinement separately. |
+| `branchReview` | code | Configure periodic progress reviews. The run option `--no-review` disables these reviews only. |
+| `workDirGb` | code | Per-agent disk budget. |
+| `hints`, `stuckMinutes` | both | Strategy hints and stalled agent timing. |
 
 Paths are relative to the folder of the form file (or to `formDir` when you pass the form to the tool).
 Keep hidden labels outside every visible input directory. Keep the evaluator outside the visible inputs as well.
@@ -61,10 +65,10 @@ Rules that matter, because agents **will** try to win by the cheapest means:
 Command:
 
 ```sh
-infinity run ./my-task/task.ts --machine machine.json --agents 4 --wall-minutes 30 --view
+infinity run ./my-task/task.mts --machine machine.json --agents 4 --wall-minutes 30 --view
 ```
 
-Flags win over the machine file. `--no-review` leaves the branch review out (it can cost about half of the tokens). `infinity --help` lists every flag; conflicting flags are refused with a message.
+Use `--slots N` to limit the main pool. Short commands can also use a separate lane. Flags win over the machine file. `--no-review` leaves the branch review out (it can cost about half of the tokens). `infinity --help` lists every flag; conflicting flags are refused with a message.
 
 Tool: `infinity_run` with `{ form: {...}, formDir: "/abs/folder", agents: 4, wallMinutes: 30 }` (or `{ task: "<known task>" }`). It returns at once; the run goes on in the same process.
 
@@ -88,7 +92,7 @@ Library: `startRun(formPackage(form, baseDir), { model, agents, wallMinutes })`,
 
 ## What is not guaranteed
 
-- Agents' shells run with the user's rights; there is no sandbox. The safety review and Infinity's rules lower the risk and prove nothing. Do not run it where secrets are within reach.
+- Code workers use a network-disabled OS sandbox when available. Custom worker factories cannot claim local sandbox protection. Check the effective settings at launch. Keep secrets out of reach.
 - Hidden data is protected by a private path and by review rules, not by the operating system.
 - Machine readings and process cleanup need Linux; elsewhere a warning says what is missing.
 - The model key is read from the environment (`DEEPSEEK_API_KEY` by default; `INFINITY_PROVIDER=openai` with `OPENAI_API_KEY`, or `anthropic` with `ANTHROPIC_API_KEY`) and never printed. Do not print the environment.

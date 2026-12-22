@@ -25,7 +25,8 @@ check() { # config expect(pass|violates:<name>); the spec is the config's name u
   *) echo "$out" | grep -q "${2#violates:} is violated" && echo "ok    $1: ${2#violates:} violated as expected" || { echo "FAIL  $1"; failed=1; } ;;
   esac
 }
-check SlotLeases.cfg pass                                # today: read and write under the lock
+check SlotLeases.cfg pass                                # today: core-accounted read and write under the lock
 check SlotLeases-unlocked.cfg violates:NoOvercommit      # before 2026-12-01: read, then write
 check SlotLeases-all-cores.cfg violates:NoOvercommit     # before slot leases: each run counts every core
+check SlotLeases-unit-mismatch.cfg violates:NoOvercommit # before 2026-12-20: deducted slots instead of slots * Threads
 exit $failed

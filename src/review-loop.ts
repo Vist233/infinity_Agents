@@ -39,6 +39,7 @@ export class BranchReviewer {
   private readonly options: BranchReviewerOptions;
   private readonly scheduler: ReviewScheduler;
   private readonly running = new Map<number, Promise<void>>();
+  private readonly runningAborts = new Map<number, AbortController>();
   private readonly reviewedAt = new Map<number, number>();
   private readonly stopSignal = new AbortController();
   private readonly skipCounts: Record<string, number> = {};
@@ -59,6 +60,7 @@ export class BranchReviewer {
 
   agentEnded(agent: number): void {
     this.scheduler.forget(agent);
+    this.runningAborts.get(agent)?.abort();
   }
 
   get skips(): Readonly<Record<string, number>> {
@@ -111,24 +113,33 @@ export class BranchReviewer {
   private launch(agent: number): void {
     const target = this.options.target(agent) as ReviewTarget & { workDir: string };
     this.reviewedAt.set(agent, target.replies());
+    const agentAbort = new AbortController();
+    this.runningAborts.set(agent, agentAbort);
+    const signal = AbortSignal.any([this.stopSignal.signal, agentAbort.signal]);
     const run = (this.options.review ?? runReview)({
       target,
       forkPath: join(this.options.dir, `${String(agent).padStart(3, "0")}-${++this.counter}.jsonl`),
       workDir: target.workDir,
       maxTurns: this.options.maxTurns,
-      signal: this.stopSignal.signal,
+      signal,
       now: () => this.options.clock.now(),
       ...(this.options.output ? { output: this.options.output } : {}),
-    }).then((outcome) => {
-      this.running.delete(agent);
-      if (this.stopSignal.signal.aborted) return;
-      this.options.onResult(agent, outcome);
-      this.errorsInARow = outcome.outcome === "error" ? this.errorsInARow + 1 : 0;
-      if (this.errorsInARow >= MAX_ERRORS_IN_A_ROW && !this.off) {
-        this.off = true;
-        this.options.onOff(`${MAX_ERRORS_IN_A_ROW} reviews failed in a row (last: ${outcome.error ?? "unknown"})`);
-      }
-    });
+    })
+      .then((outcome) => {
+        if (this.stopSignal.signal.aborted) return;
+        if (outcome.outcome === "error" && (agentAbort.signal.aborted || this.options.target(agent) === undefined)) return;
+        this.options.onResult(agent, outcome);
+        this.errorsInARow = outcome.outcome === "error" ? this.errorsInARow + 1 : 0;
+        if (this.errorsInARow >= MAX_ERRORS_IN_A_ROW && !this.off) {
+          this.off = true;
+          this.options.onOff(`${MAX_ERRORS_IN_A_ROW} reviews failed in a row (last: ${outcome.error ?? "unknown"})`);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.running.delete(agent);
+        if (this.runningAborts.get(agent) === agentAbort) this.runningAborts.delete(agent);
+      });
     this.running.set(agent, run);
   }
 

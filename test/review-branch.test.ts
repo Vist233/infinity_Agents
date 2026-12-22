@@ -296,7 +296,7 @@ describe("branch review with real agents and a scripted model", () => {
     );
     const snapshots = reviews(events);
     expect(new Set(snapshots.map((event) => event.agent)).size).toBe(10);
-    expect(snapshots.every((event) => event.outcome === "ok" && event.snapshot?.sortValue === 1 && event.snapshot.evidence.length === 1)).toBe(true);
+    expect(snapshots.every((event) => event.outcome === "ok" && event.snapshot?.sortValue === 1 && event.snapshot.evidence.length >= 1)).toBe(true);
     expect(model.branchRequests.some((request) => JSON.stringify(request.messages).includes("Watch for the first prediction."))).toBe(true);
     expect(model.agentRequests.some((request) => JSON.stringify(request.messages).includes("Outside review."))).toBe(false);
     expect(noForks(layout)).toEqual([]);

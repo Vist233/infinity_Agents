@@ -200,6 +200,94 @@ describe("BranchReviewer", () => {
     await tick(2_000_000);
     expect(results.length).toBe(before);
   });
+
+  it("does not trip the circuit breaker when an agent exits mid-review, and aborts its in-flight review signal", async () => {
+    const clock = new FakeClock();
+    const alive = new Set<number>([1, 2, 3, 4, 5, 6]);
+    const aborted: number[] = [];
+    const results: Array<[number, ReviewOutcome["outcome"]]> = [];
+    const off: string[] = [];
+    const resolvers = new Map<number, () => void>();
+    const reviewer = new BranchReviewer({
+      everyMs: 10_000,
+      ceiling: 6,
+      maxTurns: 3,
+      maxConcurrent: 6,
+      clock,
+      dir: "/nowhere",
+      target: (agent) =>
+        alive.has(agent)
+          ? {
+              workDir: "/w",
+              replies: () => 5,
+              fork: async () => {},
+              openReviewer: async () => ({}) as Agent,
+              advise: () => {},
+            }
+          : undefined,
+      holdReason: () => undefined,
+      onResult: (agent, outcome) => void results.push([agent, outcome.outcome]),
+      onOff: (reason) => void off.push(reason),
+      review: async (options) => {
+        const agent = Number(options.forkPath.match(/\/(\d{3})-/)?.[1]);
+        options.signal.addEventListener("abort", () => void aborted.push(agent), { once: true });
+        await new Promise<void>((resolve) => resolvers.set(agent, resolve));
+        return { outcome: "error", ms: 1, tokens: 0, error: "agent ended before review opened" };
+      },
+    });
+    for (const agent of alive) reviewer.agentStarted(agent);
+    await clock.advance(60_000);
+    reviewer.check();
+    await settle();
+    expect(resolvers.size).toBe(6);
+    // Simulate all 6 agents exiting while their reviews are in flight
+    for (const agent of [1, 2, 3, 4, 5, 6]) {
+      alive.delete(agent);
+      reviewer.agentEnded(agent);
+      resolvers.get(agent)?.();
+    }
+    await settle();
+    expect(aborted.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(off).toEqual([]);
+    expect(reviewer.switchedOff).toBe(false);
+    expect(results).toEqual([]);
+  });
+
+  it("releases the concurrency slot even if a custom review function rejects", async () => {
+    const clock = new FakeClock();
+    let calls = 0;
+    const reviewer = new BranchReviewer({
+      everyMs: 10_000,
+      ceiling: 1,
+      maxTurns: 2,
+      maxConcurrent: 1,
+      clock,
+      dir: "/nowhere",
+      target: () => ({
+        workDir: "/w",
+        replies: () => calls + 1,
+        fork: async () => {},
+        openReviewer: async () => ({}) as Agent,
+        advise: () => {},
+      }),
+      holdReason: () => undefined,
+      onResult: () => {},
+      onOff: () => {},
+      review: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("transient crash");
+        return { outcome: "ok", ms: 1, tokens: 0 };
+      },
+    });
+    reviewer.agentStarted(1);
+    await clock.advance(10_000);
+    reviewer.check();
+    await settle();
+    await clock.advance(10_000);
+    reviewer.check();
+    await settle();
+    expect(calls).toBe(2);
+  });
 });
 
 describe("reviewGuard", () => {

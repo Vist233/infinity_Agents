@@ -114,8 +114,8 @@ function resultList(results: readonly ResultEntry[], metric: Metric): string {
     formatTime(entry.ts),
     String(entry.agent),
     entry.status === "ok" ? `${entry.score}${entry.selfReported ? " (self-reported)" : ""}` : `<strong>error</strong>`,
-    `<code>${escapeHtml(entry.command.slice(0, 120))}</code>`,
-    escapeHtml(entry.details.slice(0, 160)),
+    `<code>${escapeHtml((entry.command ?? "").slice(0, 120))}</code>`,
+    escapeHtml((entry.details ?? "").slice(0, 160)),
   ]);
   return `<h2>Latest submits</h2>${table(["time", "agent", escapeHtml(metric.name), "command", "details"], cells)}`;
 }

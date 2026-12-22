@@ -143,6 +143,12 @@ describe("evaluator", () => {
   it("parseResult accepts only an object with a numeric score on the last non-empty line", () => {
     expect(parseResult('{"score": 1}\n\n')).toMatchObject({ status: "ok", score: 1, details: "" });
     expect(parseResult("").status).toBe("error");
+    // a refused submit: the agent must read why
+    expect(parseResult('{"score": null, "details": "circles 0 and 1 overlap"}')).toMatchObject({
+      status: "error",
+      score: null,
+      details: "circles 0 and 1 overlap",
+    });
     expect(parseResult('{"score": null}').status).toBe("error");
   });
 });
@@ -234,7 +240,8 @@ describe("code planner and mode set-up", () => {
     };
     const hints = await planHints({ client: client as never, statement: "Raise the score", count: 3, kind: "code" });
     expect(hints).toEqual(CODE_FALLBACK_HINTS.slice(0, 3));
-    expect(seen[0]).toContain("score (code, data, machine learning)");
+    expect(CODE_FALLBACK_HINTS.join(" ")).not.toMatch(/boost|tree|neural|feature|hyper-param|validation|class balance/i); // any task with a score, not only machine learning
+    expect(seen[0]).toContain("score (a program, data, a search for the best solution)");
   });
 
   it("the mode refuses to set up an agent before prepare, and finish is safe to repeat", async () => {

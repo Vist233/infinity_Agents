@@ -24,9 +24,16 @@ const PROVIDERS = {
 
 export type ProviderName = keyof typeof PROVIDERS;
 export const PROVIDER_NAMES = Object.keys(PROVIDERS) as ProviderName[];
-const KEY_VARIABLES = PROVIDER_NAMES.map((name) => PROVIDERS[name].keyEnv);
 
-/** Picks the provider, keeps its key in the model configuration and removes every provider key from the environment the agents' commands inherit. */
+/** A variable whose name says that it is a secret (judged by the words between the underscores), or whose value is an address with a password in it. */
+const SECRET_NAME =
+  /(?:^|_)(?:[A-Z]*KEYS?|[A-Z]*SECRETS?|[A-Z]*TOKEN|[A-Z]*PASSWORDS?|PASS|[A-Z]*PASSWD|PAT|PASSPHRASE|CREDENTIALS?|AUTH|COOKIES?)(?:_|\d|$)|_PWD$/i;
+const ADDRESS_WITH_PASSWORD = /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:[^/\s@]+@|https?:\/\/[^/\s@]+@/i;
+
+/**
+ * Picks the provider, keeps its key in the model configuration and removes every secret from the environment the agents' commands inherit: an agent that runs `env` sends
+ * what it sees to the model provider (docs/decisions.md 84). What the evaluator gets is its own matter (src/evaluation.ts).
+ */
 export function modelFromEnv(env: NodeJS.ProcessEnv = process.env): ModelConfig {
   const name = (env.INFINITY_PROVIDER || "deepseek") as ProviderName;
   const provider = PROVIDERS[name];
@@ -34,6 +41,6 @@ export function modelFromEnv(env: NodeJS.ProcessEnv = process.env): ModelConfig 
   const apiKey = env[provider.keyEnv];
   if (!apiKey)
     throw new Error(`${provider.keyEnv} is not set (the key of the ${name} provider; INFINITY_PROVIDER chooses another: ${PROVIDER_NAMES.join(", ")})`);
-  for (const variable of KEY_VARIABLES) delete env[variable];
+  for (const [variable, value] of Object.entries(env)) if (SECRET_NAME.test(variable) || ADDRESS_WITH_PASSWORD.test(value ?? "")) delete env[variable];
   return { baseUrl: provider.baseUrl, apiKey, model: env.INFINITY_MODEL || provider.model, contextWindow: provider.contextWindow, compat: provider.compat };
 }

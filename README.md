@@ -37,12 +37,12 @@ infinity run ./my-task --agents 4 --wall-minutes 30 --view
 
 `--view` opens the run page at `http://127.0.0.1:4173/`: the best result first (score, agent, commit, folder), then time and tokens against their limits, the score over time and the agents. `infinity --help` lists every flag; `infinity recommend --write machine.json` saves what this computer can carry.
 
-The key is read from the environment once and removed from it: the agents' commands never see it, and it is never printed or written. `INFINITY_MODEL` picks another model of the chosen provider.
+The key is read from the environment once and removed from it, together with every other variable that looks like a secret (`HF_TOKEN`, `MAIL_AUTH`, an address with a password): the agents' commands do not inherit them, and the key is never printed or written. A secret under a name that does not say so is not recognized. `INFINITY_MODEL` picks another model of the chosen provider.
 
 ## How a run works
 
 - **A task is a form.** The problem in words, what the agents may see, what is hidden, and a program that scores a submission. What the computer can carry is a separate machine file. Any "improve a result" task fits.
-- **Two tool kits.** The `code` preset gives each agent `read`, `write`, `edit`, `bash`, `submit` and `handoff`; a submit is a command, listed files and a commit, scored by your evaluator on data the agents cannot see. The `math` preset gives file tools and a `lean` check; the Lean verifier is the evaluator, and the run ends at the first accepted proof.
+- **Two tool kits.** The `code` preset gives each agent `read`, `write`, `edit`, `bash` and `submit`; a submit is a command, listed files and a commit, scored by your evaluator on data the agents cannot see. The `math` preset gives file tools and a `lean` check; the Lean verifier is the evaluator, and the run ends at the first accepted proof.
 - **A ladder of agents.** The run starts with one agent and doubles (1, 2, 4 … up to your ceiling) while the provider does not throttle; a throttling answer drops one rung, and a used-up quota stops the run.
 - **Pools for heavy work.** CPU slots (`--slots N`), evaluation slots, Lean slots and GPU slots cap what runs at once, whatever the number of agents.
 - **Hidden data stays hidden.** Labels are moved to a private path with a journal while the agents work and put back at the end, also on Ctrl-C and on a crash.
@@ -53,7 +53,7 @@ The key is read from the environment once and removed from it: the agents' comma
 
 Each agent is a Sakura agent with its own work directory, session file, tools and goal. Two reviewers use Sakura's composition:
 
-- **Safety review.** Sakura's review plugin judges risky commands; in front of it, Infinity's rules refuse pushing, ssh, uploads, killing by name, credential files, the hidden data, other agents' directories and the run's own files. `review: false` in a task switches it off, and the report says so.
+- **Safety review.** Sakura's review plugin judges risky commands; in front of it, Infinity's rules refuse pushing, ssh, uploads, killing processes, credential files, the hidden data, other agents' directories and the run's own files. `review: false` in a task switches it off, and the report says so.
 - **Branch review (optional).** Every few minutes an agent's conversation is forked into a reviewer with the same model, system text and tools, so the provider's cache still applies, but a guard lets it only `read` files in the agent's directory. It answers `OK` or gives short advice, which is steered into the agent marked as not coming from the user. The scheduling, results and lifecycle are Infinity's code; Sakura provides the session fork, assembly, plugins and execution boundary. Its benefit is not measured and it costs tokens (about half of them in one real run); `--no-review` leaves it out.
 
 ## Your own task
@@ -107,7 +107,7 @@ These imports work from a clone of this repository.
 ## Limits
 
 - **Linux for full function.** On macOS a run works, but machine readings, command limits and the cleanup of leftover processes are not supported; the report says so.
-- **No sandbox.** The code agents run and Lean proof files have your user's rights, network included. The rules and the review lower the risk and prove nothing. Use a machine you can afford to lose files on, without secrets in the home directory.
+- **Code sandbox.** On macOS local code workers use an OS sandbox without networking. On Linux command review is on instead, and the sandbox (bubblewrap) only with `sandbox: true` in the code form: it has no network, hides your home directory (a conda or venv Python there is not found) and the GPU. It does not stop a command from signalling other processes of your user; Infinity's rules refuse `kill` and `pkill`, a script can still do it. Keep credentials out of reach. Lean has a separate policy below.
 - **Hidden labels are not blocked by the operating system.** They are moved to an unguessable path during the run; a shell can read what your user can read.
 - **Not verified:** runs above 8 agents on macOS, GPU pools on real hardware, and the benefit of the branch review.
 

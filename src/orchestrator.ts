@@ -21,6 +21,7 @@ import { type RunLayout, runLayout } from "./run-layout.ts";
 import { RunRecorder } from "./run-recorder.ts";
 import { RESCUE_MESSAGE, StuckDetector } from "./stuck.ts";
 import type { TaskDefinition } from "./task.ts";
+import { assertGitAvailable } from "./work-repo.ts";
 
 export interface RunOptions {
   /** The run directory. Default: a new one under the task's `runsDir`. With `resume` it must be an existing run. */
@@ -107,7 +108,7 @@ class Run {
   private readonly meter: RungMeter;
   private readonly workers = new Map<number, AgentWorker>();
   private readonly stopWatching = new AbortController();
-  private readonly allEnded: Array<Promise<void>> = [];
+  private readonly inFlight = new Set<Promise<void>>();
   private branch: BranchReviewer | undefined;
   private readonly components: RunComponent[];
 
@@ -171,11 +172,13 @@ class Run {
       }
       await this.prepare();
     } catch (error) {
+      if (this.finishing) return this.outcome;
       this.mode?.finish?.([]);
       this.recorder.event({ type: "run_end", reason: `failed to start: ${String(error)}`, tokensUsed: this.budget.tokensUsed });
       this.recorder.report();
       throw error;
     }
+    if (this.finishing) return this.outcome; // the planner's request already ended the run (no balance, no budget)
     const stop = () => void this.finish(this.options.signal?.reason === "wall" ? "wall" : "stopped");
     this.options.signal?.addEventListener("abort", stop, { once: true });
     const { state, spawn } = this.prior
@@ -200,6 +203,7 @@ class Run {
   }
 
   private async prepare(): Promise<void> {
+    await assertGitAvailable();
     this.client = this.gate.wrap(
       this.options.createClient ? this.options.createClient(this.gate) : createChatClient({ ...this.task.model, retry: this.gate.retry }),
     );
@@ -228,7 +232,7 @@ class Run {
       });
     }
     // the task's own hints win over the planner: a person who split the work knows best
-    this.hints = this.prior?.hints ?? (this.task.hints && this.task.hints.length > 0 ? [...this.task.hints] : await this.plan());
+    this.hints = this.prior?.hints.length ? this.prior.hints : this.task.hints && this.task.hints.length > 0 ? [...this.task.hints] : await this.plan();
   }
 
   private async plan(): Promise<string[]> {
@@ -268,7 +272,12 @@ class Run {
       },
     });
     this.workers.set(number, worker);
-    this.allEnded.push(worker.done.then((end) => this.onAgentEnd(number, end)));
+    const ended = worker.done.then((end) => this.onAgentEnd(number, end));
+    this.inFlight.add(ended);
+    const drop = () => {
+      this.inFlight.delete(ended);
+    };
+    ended.then(drop, drop);
   }
 
   /** The mode takes the submit; the orchestrator only obeys what it says about the run. */
@@ -365,6 +374,7 @@ class Run {
   private async finish(reason: string): Promise<void> {
     if (this.finishing) return;
     this.finishing = reason;
+    this.ladder ??= startLadder(this.task.agents).state; // the end can come before the first agent: the planner's request is the first one
     this.ladderAtStop = this.ladder;
     this.stopWatching.abort();
     this.apply(stepLadder(this.ladder, { type: "finish" }));
@@ -372,7 +382,7 @@ class Run {
     await this.branch?.stop();
     if (this.branch) this.recorder.event({ type: "review_skips", skips: { ...this.branch.skips } });
     const live = [...this.workers.keys()];
-    await Promise.allSettled(this.allEnded);
+    await Promise.allSettled([...this.inFlight]);
     await Promise.allSettled(this.components.map((component) => component.stop()));
     this.mode.finish?.(live);
     this.recorder.event({

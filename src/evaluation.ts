@@ -109,7 +109,10 @@ export function parseResult(output: string): EvalResult {
     .findLast((candidate) => candidate.trim() !== "");
   try {
     const value = JSON.parse(line ?? "") as { score?: unknown; metrics?: unknown; details?: unknown };
-    if (typeof value.score !== "number" || !Number.isFinite(value.score)) return failure("the evaluator's answer has no numeric 'score'");
+    if (typeof value.score !== "number" || !Number.isFinite(value.score)) {
+      // the documented way to refuse a submit: no score, and the reason in words for the agent
+      return failure(typeof value.details === "string" && value.details !== "" ? value.details : "the evaluator's answer has no numeric 'score'");
+    }
     const metrics = Object.fromEntries(
       Object.entries((value.metrics ?? {}) as Record<string, unknown>).filter(
         (entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]),

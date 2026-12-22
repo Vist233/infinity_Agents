@@ -19,17 +19,17 @@ export const FALLBACK_HINTS: readonly string[] = [
 /** The same for code tasks: no task-specific knowledge, only ways of working that fit most problems with a score. */
 export const CODE_FALLBACK_HINTS: readonly string[] = [
   "Build a quick, solid baseline first and submit it early, then improve it step by step.",
-  "Look hard at the data first (types, missing values, class balance, leakage), and let what you find choose the method.",
-  "Use gradient boosted trees and spend your time on tuning them with a time limit per run.",
-  "Try a different model family from the usual one (for example linear, nearest neighbours, neural network) and compare on a validation split.",
-  "Work on features: transformations, interactions, encodings; measure each change on a validation split.",
-  "Use cross-validation to choose between ideas, and submit only what is clearly better than your best.",
-  "Build an ensemble of several different models (averaging or stacking) from your own earlier results.",
-  "Search for the best hyper-parameters with a small, time-limited random search before any long training.",
-  "Try to make training much faster (sampling, early stopping, fewer features) so that you can test more ideas.",
-  "Look at the examples your best model gets wrong and design something for them.",
-  "Start from a simple, well-known recipe for this kind of problem and push it as far as it goes before trying anything exotic.",
-  "Use a neural network with careful scaling of the inputs and a learning-rate schedule, and compare it with trees.",
+  "Look hard at the inputs and at how the score is computed first, and let what you find choose the method.",
+  "Start from the best-known method for this kind of problem and push it as far as it goes before trying anything exotic.",
+  "Try a method of a different family from the usual one, and compare the two on your own check.",
+  "Write your own fast check of the score first, then try many ideas against it and submit only what is clearly better.",
+  "Find where your best result loses the most, and design something for exactly that.",
+  "Make each try much faster (a faster language, a smaller case, early stopping), so that you can test more ideas.",
+  "Combine several of your own earlier results into a better one.",
+  "Search the settings of your method with a small, time-limited random search before any long run.",
+  "Start again from a very different first solution when small improvements stop helping.",
+  "Work out a bound on the best possible score, and use it to decide where effort still pays.",
+  "Take your best result and improve it locally, one small change at a time, keeping only what helps.",
 ];
 
 const PLANNER_SYSTEM =
@@ -80,7 +80,7 @@ async function askPlanner(options: PlanOptions, signal: AbortSignal): Promise<st
       },
     ],
     tools: [],
-    maxTokens: 1500,
+    maxTokens: 8000, // a model that thinks spends most of this before the list: with 1500 it never got to write it
   };
   let text = "";
   for await (const event of options.client.stream(request, signal)) if (event.type === "text_delta") text += event.delta;
@@ -100,7 +100,7 @@ function parseHints(text: string): string[] {
 }
 
 const CODE_PLANNER_SYSTEM =
-  "You plan a team of agents that each work on the same task with a score (code, data, machine learning). Answer with a JSON array of strings and nothing else.";
+  "You plan a team of agents that each work on the same task with a score (a program, data, a search for the best solution). Answer with a JSON array of strings and nothing else.";
 
 function completeWithFallback(hints: string[], count: number, kind: "math" | "code" = "math"): string[] {
   const unique = [...new Set(hints)];

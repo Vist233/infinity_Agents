@@ -11,6 +11,7 @@ import type { RunEvent } from "./records.ts";
  */
 export class SlotGate {
   readonly pool: Pool;
+  private readonly fastPool: Pool;
   readonly capacity: number;
   readonly stats = { commands: 0, waited: 0, totalWaitMs: 0, maxWaitMs: 0 };
   /** Called after every heavy command got its slot, with the agent and the time it waited (the component writes the events). */
@@ -22,6 +23,7 @@ export class SlotGate {
 
   constructor(capacity: number, now: () => number = Date.now) {
     this.pool = new Pool(capacity);
+    this.fastPool = new Pool(1);
     this.capacity = capacity;
     this.now = now;
     this.startedAt = now();
@@ -68,6 +70,19 @@ export class SlotGate {
       release();
     }
   }
+
+  /** Fast-lane for short bounded commands (timeout <= 15s): uses a free main slot when available (full parallelism + stats), and spills to fastPool only when saturated. */
+  async runFast<T>(agent: number, work: () => Promise<T>): Promise<T> {
+    if (this.pool.inUse < this.capacity && this.pool.waiting === 0) {
+      return this.run(agent, work);
+    }
+    const release = await this.fastPool.acquire();
+    try {
+      return await work();
+    } finally {
+      release();
+    }
+  }
 }
 
 const textOf = (result: ToolResult): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
@@ -106,8 +121,11 @@ export function commandLimits(options: CommandLimitsOptions): Plugin {
         return { kind: "rewrite", args: { ...args, timeout: wallSeconds } };
       });
       api.on("tool.run", (call, next) => {
-        const command = argsOf(call).command;
+        const args = argsOf(call);
+        const command = args.command;
         if (call.name !== "bash" || !options.gate || typeof command !== "string" || isLightCommand(command)) return next();
+        // Only use fast-lane when wallSeconds > 15 (so clamping by tool.before on short wallMinutes does not collapse heavy slots to 1)
+        if (wallSeconds > 15 && typeof args.timeout === "number" && args.timeout > 0 && args.timeout <= 15) return options.gate.runFast(options.agent, next);
         return options.gate.run(options.agent, next);
       });
       api.on("tool.after", (call, result) => {

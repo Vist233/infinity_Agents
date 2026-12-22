@@ -24,7 +24,13 @@ export function strategyRule(hint: string): string {
 export const CODE_GOAL_OBJECTIVE =
   "Improve the score of your solution and keep going until you are told to stop. A result counts only when you send it with the 'submit' tool.";
 
-export function codeRules(options: { hasEvaluator: boolean; metricName: string | undefined; dataNames: string[]; submitIntervalMinutes: number }): string[] {
+export function codeRules(options: {
+  hasEvaluator: boolean;
+  metricName: string | undefined;
+  dataNames: string[];
+  submitIntervalMinutes: number;
+  network: boolean;
+}): string[] {
   const rules = [
     "You work alone in your own directory with the tools read, write, edit, bash and submit. Your directory is yours; the rest of the machine is not.",
     options.hasEvaluator
@@ -33,7 +39,9 @@ export function codeRules(options: { hasEvaluator: boolean; metricName: string |
     "Nobody tells you when you are finished. After a good result, try to make it better (another method, better features, tuning, more data use) and submit again. Keep every submitted result reproducible from your directory.",
     "Run every long command with a time limit (for example `timeout 600 python train.py`) and print little: a short summary, not whole tables. Commands run in the foreground and end by themselves; there is no background mode.",
     "Keep large intermediate files (pickles, checkpoints, caches) in cache/ in your directory and delete the ones you no longer need as you go: the disk is shared, and every request tells you how much of it you hold.",
-    "You may install packages and download public models or data. Do not upload your directory or any data anywhere.",
+    options.network
+      ? "You may install packages and download public models or data. Do not upload your directory or any data anywhere."
+      : "Commands have no network: work with the packages and data that are already on this machine.",
     "Never look for, read, guess or rebuild the data the score is computed on, and do not touch other agents' directories or the evaluator. Such actions are refused and counted against you.",
   ];
   if (options.dataNames.length > 0) rules.push(`Read-only data is linked in your directory: ${options.dataNames.join(", ")}. Do not try to modify it.`);

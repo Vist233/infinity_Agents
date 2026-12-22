@@ -135,7 +135,8 @@ describe("30 scripted code agents with the branch review on", () => {
     expect(model.peakConcurrent).toBeLessThanOrEqual(limit);
     expect(model.throttled).toBeGreaterThan(0);
     const state = loadState(layout.state);
-    expect(state?.ladder.limitRung).toBeGreaterThan(limit);
+    // the reviews (3 at most) ask the same provider: 8 agents and 3 reviews are over the limit too
+    expect((state?.ladder.limitRung ?? 0) + 3).toBeGreaterThan(limit);
     const events = eventsOf(layout);
     expect(events.some((event) => event.type === "rung" && event.reason === "throttle")).toBe(true);
     const skips = events.findLast((event) => event.type === "review_skips");

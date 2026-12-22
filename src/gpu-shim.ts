@@ -15,13 +15,26 @@ export { binDirOf as gpuBinDirOf, gpuLocksDirOf as gpuDirOf } from "./run-layout
 
 const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
-/** The text of the shim. `slotMap` has one GPU index per slot. */
-export function gpuShimText(options: { dir: string; slotMap: readonly number[] }): string {
+/** Machine-wide per-user GPU lock directory shared across concurrent runs on the same host. */
+const defaultGpuLockDir = (): string => process.env.INFINITY_GPU_LOCK_DIR || `/tmp/infinity-gpu-locks-${process.getuid?.() ?? "user"}`;
+
+/** The text of the shim. `slotMap` has one GPU index per slot; `lockDir` holds machine-wide flock files keyed by physical GPU ID + per-GPU slot index, while `dir` holds per-run events. */
+export function gpuShimText(options: { dir: string; lockDir?: string; slotMap: readonly number[] }): string {
+  const lockDir = options.lockDir ?? options.dir;
+  // Key each lock file by physical GPU index and per-GPU slot ordinal (gpu<id>-slot<k>), never by run-local array position.
+  const perGpuCount = new Map<number, number>();
+  const lockNames = options.slotMap.map((gpu) => {
+    const k = perGpuCount.get(gpu) ?? 0;
+    perGpuCount.set(gpu, k + 1);
+    return `gpu${gpu}-slot${k}`;
+  });
   return `#!/bin/bash
 # gpu <command> [args...]: wait for a GPU slot, run the command with that GPU visible, give the slot back when it ends.
 if [ $# -eq 0 ]; then echo "usage: gpu <command> [args...]" >&2; exit 2; fi
 dir=${quote(options.dir)}
+lockDir=${quote(lockDir)}
 gpus=(${options.slotMap.join(" ")})
+locks=(${lockNames.join(" ")})
 n=\${#gpus[@]}
 agent=\${INFINITY_AGENT:-0}
 now() { date +%s%3N; }
@@ -29,7 +42,7 @@ note() { printf '%s\\n' "$1" >> "$dir/events.jsonl"; }
 note "{\\"e\\":\\"request\\",\\"t\\":$(now),\\"p\\":$$,\\"a\\":$agent}"
 while :; do
   for ((i = 0; i < n; i++)); do
-    exec 9>>"$dir/slot$i"
+    exec 9>>"$lockDir/\${locks[$i]}" || { echo "gpu: cannot open lock $lockDir/\${locks[$i]}" >&2; exit 1; }
     if flock -n 9; then
       note "{\\"e\\":\\"grant\\",\\"t\\":$(now),\\"p\\":$$,\\"a\\":$agent,\\"gpu\\":\${gpus[$i]}}"
       CUDA_VISIBLE_DEVICES=\${gpus[$i]} "$@"
@@ -126,6 +139,8 @@ export function readNewLines(path: string, offset: number): { lines: GpuLine[]; 
 export interface GpuShimOptions {
   /** One GPU index per slot (`Capacity.gpuSlotMap`). */
   slotMap: readonly number[];
+  /** Shared lock directory across runs on the same machine (defaults to INFINITY_GPU_LOCK_DIR or tmpdir/infinity-gpu-locks). */
+  lockDir?: string;
   everyMs?: number;
   /** Shares the ledger with the machine sampler (slots in use and waiting). */
   ledger?: GpuLedger;
@@ -142,10 +157,12 @@ export function gpuShim(options: GpuShimOptions): RunComponent {
     start(context) {
       const root = context.layout.root;
       const dir = gpuLocksDirOf(root);
+      const lockDir = options.lockDir ?? defaultGpuLockDir();
       mkdirSync(dir, { recursive: true });
+      mkdirSync(lockDir, { recursive: true });
       mkdirSync(binDirOf(root), { recursive: true });
       const shim = join(binDirOf(root), "gpu");
-      writeFileSync(shim, gpuShimText({ dir, slotMap: options.slotMap }));
+      writeFileSync(shim, gpuShimText({ dir, lockDir, slotMap: options.slotMap }));
       chmodSync(shim, 0o755);
       const events = new JsonlFile<RunEvent>(context.layout.events);
       const log = join(dir, "events.jsonl");

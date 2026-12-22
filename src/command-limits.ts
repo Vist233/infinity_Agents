@@ -1,6 +1,7 @@
+import { mkdirSync } from "node:fs";
 import { type Environment, createLocalEnvironment } from "sakura-agent";
 import { type TaskProfile, cpuOf } from "./capacity.ts";
-import { binDirOf } from "./run-layout.ts";
+import { binDirOf, gpuLocksDirOf } from "./run-layout.ts";
 
 /** Limits that cost nothing, put in front of every command an agent runs (docs/16 section B). */
 export interface CommandLimits {
@@ -12,7 +13,16 @@ export interface CommandLimits {
   gpu?: boolean;
 }
 
-const THREAD_VARIABLES = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"] as const;
+const THREAD_VARIABLES = [
+  "OMP_NUM_THREADS",
+  "MKL_NUM_THREADS",
+  "OPENBLAS_NUM_THREADS",
+  "NUMEXPR_NUM_THREADS",
+  "LOKY_MAX_CPU_COUNT",
+  "RAYON_NUM_THREADS",
+  "TORCH_NUM_THREADS",
+  "VECLIB_MAXIMUM_THREADS",
+] as const;
 const DEFAULT_NICE = 10;
 
 export const limitsOf = (profile?: TaskProfile): CommandLimits => ({
@@ -29,7 +39,16 @@ const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 export function limitPrefix(limits: CommandLimits, context?: { root: string; agent: number }): string {
   const threads = Math.max(1, Math.floor(limits.threadsPerJob));
   const nice = limits.niceLevel ?? DEFAULT_NICE;
-  const exports = [...THREAD_VARIABLES.map((name) => `${name}=${threads}`)];
+  // Cap glibc malloc arenas (prevents 8x64MB arena bloat per Python/ML process under 50-100 agent concurrency) and disable duplicate .pyc writes.
+  const exports = [...THREAD_VARIABLES.map((name) => `${name}=${threads}`), "MALLOC_ARENA_MAX=2", "PYTHONDONTWRITEBYTECODE=1", "PYTHONUNBUFFERED=1"];
+  if (context) {
+    const cacheRoot = `${context.root}/.shared-cache`;
+    exports.push(
+      `PIP_CACHE_DIR=\${PIP_CACHE_DIR:-${quote(`${cacheRoot}/pip`)}}`,
+      `UV_CACHE_DIR=\${UV_CACHE_DIR:-${quote(`${cacheRoot}/uv`)}}`,
+      `HF_HOME=\${HF_HOME:-${quote(`${cacheRoot}/hf`)}}`,
+    );
+  }
   if (limits.gpu && context) exports.push("CUDA_VISIBLE_DEVICES=-1", `INFINITY_AGENT=${context.agent}`, `PATH=${quote(binDirOf(context.root))}:"$PATH"`);
   const line = `export ${exports.join(" ")}; `;
   // once per shell: in the shell that stays (Sakura's foreground commands) a second renice would add to the first where -n is an increment
@@ -56,10 +75,39 @@ export function runPlaceOf(workDir: string): { root: string; agent: number } {
   return { root: found?.[1] ?? workDir, agent: Number(found?.[2] ?? 0) };
 }
 
+export type SandboxSetting = boolean | { extraDeniedReadDirs?: string[]; extraWritableDirs?: string[] };
+
+const defaultGpuLockDir = (): string => process.env.INFINITY_GPU_LOCK_DIR || `/tmp/infinity-gpu-locks-${process.getuid?.() ?? "user"}`;
+
 /** The environment factory of a run with these limits; `base` makes the underlying environment (default: this machine). */
 export function limitedEnvironment(
   limits: CommandLimits,
-  base: (paths: { workDir: string; sharedDir: string }) => Environment = ({ workDir }) => createLocalEnvironment(workDir),
+  base?: (paths: { workDir: string; sharedDir: string }) => Environment,
+  sandbox: SandboxSetting = false,
 ): (paths: { workDir: string; sharedDir: string }) => Environment {
-  return (paths) => limitCommands(base(paths), limits, runPlaceOf(paths.workDir));
+  const makeBase =
+    base ??
+    (({ workDir }: { workDir: string; sharedDir: string }) => {
+      if (!sandbox) return createLocalEnvironment(workDir);
+      const context = runPlaceOf(workDir);
+      const cacheRoot = `${context.root}/.shared-cache`;
+      mkdirSync(cacheRoot, { recursive: true });
+      const extraWritableDirs = [cacheRoot, ...(typeof sandbox === "object" ? (sandbox.extraWritableDirs ?? []) : [])];
+      if (limits.gpu) {
+        const runGpuDir = gpuLocksDirOf(context.root);
+        const hostGpuDir = defaultGpuLockDir();
+        mkdirSync(runGpuDir, { recursive: true });
+        mkdirSync(hostGpuDir, { recursive: true });
+        extraWritableDirs.push(runGpuDir, hostGpuDir);
+      }
+      const extraDeniedReadDirs = typeof sandbox === "object" ? sandbox.extraDeniedReadDirs : undefined;
+      return createLocalEnvironment(workDir, {
+        sandbox: {
+          allowNetwork: false,
+          extraWritableDirs,
+          ...(extraDeniedReadDirs && extraDeniedReadDirs.length > 0 ? { extraDeniedReadDirs } : {}),
+        },
+      });
+    });
+  return (paths) => limitCommands(makeBase(paths), limits, runPlaceOf(paths.workDir));
 }

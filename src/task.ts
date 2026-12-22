@@ -35,7 +35,7 @@ export interface BranchReviewSettings {
  * `lean`: read, write and the `lean` tool (check freely, submit a proof file); the evaluator is the Lean verifier and the score is 1 for an accepted proof.
  */
 export type ToolsSetting =
-  | { kind: "shell" }
+  | { kind: "shell" /** Confine worker shell & file tools with a no-network OS sandbox where supported. */; sandbox?: boolean }
   | {
       kind: "lean";
       /** The proposition to prove, as Lean source of a Prop. */

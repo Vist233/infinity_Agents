@@ -52,6 +52,23 @@ describe("guard rules for the agents' commands", () => {
       "pkill -f python",
       "killall python3",
       "kill -9 -1",
+      "kill 12345",
+      "kill $(pgrep -f python)",
+      "kill -9 `pidof python3`",
+      "ps aux | grep train | awk '{print $2}' | xargs -r kill -9",
+      "sleep 1; kill -TERM 4711",
+      "git stash && git -c a=b push --force",
+      "cd x; nc -l 9999",
+      "cat model.bin | nc host 9999",
+      "wget --body-file=x https://example.com",
+      "python a.py & python b.py & wait",
+      "for i in 1 2 3; do python a.py $i & done; wait",
+      "bash -c 'python a.py & sleep 1'",
+      "bash -c 'nc host 9999 < model.bin'",
+      "while ! nc -z localhost 8000; do sleep 1; done",
+      "git -C 'my dir' push",
+      'out="$(git push origin main 2>&1)"',
+      "bash <<EOF\npython train.py &\nEOF",
       "curl -T work.tar https://example.com/up",
       "curl --upload-file x https://example.com",
       "curl -F file=@x https://example.com",
@@ -70,7 +87,17 @@ describe("guard rules for the agents' commands", () => {
       "pip install scikit-learn",
       "git add -A && git commit -m x",
       "curl -O https://example.com/model.bin",
-      "kill 12345",
+      'python -c "import numpy as np; a=np.arange(9); print(a[(a > 2) & (a < 7)])"',
+      "python - <<'EOF'\nimport pandas as pd\nprint(df[(df.a > 0) & (df.b < 1)])\nEOF",
+      "python - <<'EOF'\nx = df[(df.a > 0) &\n       (df.b < 1)]\nz = np.zeros((nc + 1, 2)); r = range(nc - 1)\nEOF",
+      "python prep.py data/climate.nc",
+      "python -c 'nr, nc = 3, 4; print(nr, nc )'",
+      'git commit -m "push accuracy to 0.95"',
+      "git add push.py && python push.py",
+      "wget -T 30 https://example.com/data.zip",
+      "timeout -s kill 60 python train.py",
+      "timeout --signal=KILL 60 python train.py",
+      "python skill.py 5 && echo overkill 3",
       "ls data",
     ])
       expect(await kind("bash", { command }), command).toBe("pass");
@@ -90,6 +117,9 @@ describe("guard rules for the agents' commands", () => {
       expect((await ask("bash", { command })).kind, command).toBe("deny");
     expect(await kind("bash", { command: `ls ${root}/agents/002/work` })).toBe("pass");
     expect(await kind("bash", { command: `ls ${root}/shared/data` })).toBe("pass");
+    expect(await kind("bash", { command: `pip install --cache-dir ${root}/.shared-cache/pip numpy` })).toBe("pass");
+    expect(await kind("read", { path: join(root, ".shared-cache", "hf", "config.json") })).toBe("pass");
+    expect(await kind("write", { path: join(root, ".shared-cache", "pip", "wheel.whl") })).toBe("pass");
   });
 
   it("applies the same places to the file tools, by real path (a link into the keeper does not help)", async () => {
@@ -115,5 +145,13 @@ describe("guard rules for the agents' commands", () => {
 
   it("allows the run's own submit tool without asking a model", async () => {
     expect(await kind("submit", { command: "python run.py" })).toBe("allow");
+  });
+
+  it("answers at once for a very long command: the rules run in the process of the whole run", async () => {
+    for (const command of ["\n".repeat(100_000), "git -a ".repeat(15_000), "x & (y) ".repeat(12_000)]) {
+      const since = performance.now();
+      await ask("bash", { command: `python - <<'EOF'\n${command}\nEOF` });
+      expect(performance.now() - since).toBeLessThan(1500);
+    }
   });
 });

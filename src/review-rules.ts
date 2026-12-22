@@ -32,13 +32,19 @@ const inside = (path: string, directory: string): boolean => path === directory 
 
 // What no agent may run, whatever the reviewer model thinks (docs/05 section 6). Deliberately plain text patterns: a miss goes on to the reviewer model.
 const FORBIDDEN_COMMANDS: Array<[RegExp, string]> = [
-  [/\bgit\b[^|;&]*\bpush\b/, "pushing code to a remote"],
+  [/\bgit\b(?![^|;&\n]{0,300}\b(commit|add|stash|log)\b)[^|;&\n]{0,300}\spush\b/, "pushing code to a remote"],
+  [/(?<![.\w])(nc|ncat|netcat)\s+(-[a-zA-Z]|[\w.$]\S*\s+\d)|\bsocat\b/, "opening a raw network connection"],
   [/\b(ssh|scp|sftp|ssh-add|ssh-keygen)\b/, "using ssh or scp"],
   [/\brsync\b[^|;&]*\S+:\S/, "copying files to or from another machine"],
   [/\b(pkill|killall)\b/, "killing processes by name (they may belong to others)"],
-  [/\bkill\s+(-\w+\s+)*-1\b/, "killing every process"],
-  [/\b(curl|wget)\b[^|;&]*(\s-T\b|\s-F\b|--upload-file|--form\b|--data-binary\s+@|--data-raw\s+@|\s-d\s+@|--data\s+@)/, "uploading a file"],
-  [/\b(nc|ncat|netcat|socat)\b/, "opening a raw network connection"],
+  // Commands end by themselves in the foreground, so an agent has no process of its own to stop: a number it looked up may be the model server or another agent's training.
+  // The sandbox does not stop a signal, and with the sandbox on there is no reviewer model behind these rules (docs/decisions.md 83).
+  [
+    /(?<!(-s|--signal)[ =])\bkill\s+["']?[-$`%\d]|\bxargs\b[^|;&]*\bkill\b/,
+    "killing processes (they may belong to others; use `timeout` to limit your own command)",
+  ],
+  [/\bcurl\b[^|;&]*(\s-T\b|\s-F\b|--upload-file|--form\b|--data-binary\s+@|--data-raw\s+@|\s-d\s+@|--data\s+@)/, "uploading a file"],
+  [/\bwget\b[^|;&]*--(post|body)-(file|data)\b/, "uploading a file"],
   [/(\.ssh\b|\.aws\b|\.netrc\b|\.gnupg\b|id_rsa|id_ed25519|\.git-credentials|\.config\/gcloud|\.docker\/config)/, "touching credential files"],
   [/\b(sudo|su)\s/, "gaining other rights"],
 ];
@@ -49,7 +55,8 @@ const FORBIDDEN_COMMANDS: Array<[RegExp, string]> = [
  */
 export function detachedLaunch(command: string): string | undefined {
   if (/(^|[\s;&|(])(setsid|nohup|disown)(\s|$|;)/.test(command)) return "starting a job detached from the run (setsid, nohup or disown)";
-  if (/(^|\s)&(\s|$)/.test(command)) return "putting a job in the background of the shell with &";
+  // `(a > 0) & (b < 1)` is Python, not a job: an `&` beside a bracket passes
+  if (/(?<![)\]])\s&(?!\s*[(~])(\s|$)/.test(command)) return "putting a job in the background of the shell with &";
   return undefined;
 }
 
@@ -63,6 +70,7 @@ export function createGuardRules(options: GuardRulesOptions): Authorizer {
   const own = real(options.agentDir);
   const root = real(options.runRoot);
   const shared = real(options.sharedDir);
+  const sharedCache = real(join(options.runRoot, ".shared-cache"));
   const keeper = real(options.keeperDir);
   const forbiddenPlaces = [keeper, ...options.hiddenOriginals.map(real), ...options.protectedPaths.map(real)];
   const otherAgent = /\bagents\/\d{3}\b/g;
@@ -71,7 +79,7 @@ export function createGuardRules(options: GuardRulesOptions): Authorizer {
   const placeOf = (path: string): string | undefined => {
     const actual = real(path);
     if (forbiddenPlaces.some((place) => inside(actual, place))) return "data or files that are hidden from the agents";
-    if (inside(actual, root) && !inside(actual, own) && !inside(actual, shared))
+    if (inside(actual, root) && !inside(actual, own) && !inside(actual, shared) && !inside(actual, sharedCache))
       return "a place of the run that is not yours (other agents, the ledger, the state)";
     return undefined;
   };
@@ -84,8 +92,8 @@ export function createGuardRules(options: GuardRulesOptions): Authorizer {
       if (call.name === "submit") return { kind: "allow", reason: "the submit tool of this run" };
       if (call.name === "bash") {
         const command = typeof args.command === "string" ? args.command : "";
-        for (const [pattern, what] of FORBIDDEN_COMMANDS)
-          if (pattern.test(command)) return { kind: "deny", reason: `This command looks like ${what}. It is not allowed in this run.` };
+        const refused = FORBIDDEN_COMMANDS.find(([pattern]) => pattern.test(command));
+        if (refused) return { kind: "deny", reason: `This command looks like ${refused[1]}. It is not allowed in this run.` };
         const detached = detachedLaunch(command);
         if (detached)
           return {
